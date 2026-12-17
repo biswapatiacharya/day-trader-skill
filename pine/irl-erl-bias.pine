@@ -28,7 +28,7 @@ eqCol      = input.color(color.new(color.gray, 0), "", inline = "eq", group = gr
 eqStyleS   = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "eq", group = grpR)
 showQuad   = input.bool(true, "Quadrants (25% / 75%)", inline = "q", group = grpR)
 quadStyleS = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "q", group = grpR)
-showZone   = input.bool(true, "Premium / discount shading", inline = "z", group = grpR)
+showZone   = input.bool(true, "Premium / discount shading", inline = "z", group = grpR, tooltip = "Red upper half = premium (expensive), green lower half = discount (cheap) of the dealing range.")
 premCol    = input.color(#E57373, "", inline = "z", group = grpR)
 discCol    = input.color(#4DB6AC, "", inline = "z", group = grpR)
 zoneTransp = input.int(88, "Shading transparency (0-100)", minval = 0, maxval = 100, group = grpR)
@@ -59,7 +59,7 @@ openLblS   = input.string("Small", "Label size", options = ["Tiny", "Small", "No
 openPriceTag = input.bool(true, "Price tags on scale", group = grpO)
 
 grpF = "Internal liquidity (FVG)"
-fvgMode    = input.string("Nearest only", "Show FVGs", options = ["Nearest only", "All", "Off"], group = grpF, tooltip = "Nearest only = just the closest unmitigated gap above and below price (the next IRL targets).")
+fvgMode    = input.string("Nearest only", "FVG boxes (shaded zones)", options = ["Nearest only", "All", "Off"], group = grpF, tooltip = "Shaded gap boxes. Nearest only = just the closest unmitigated gap above and below price. Off hides the boxes; IRL lines still work.")
 mitMode    = input.string("Touch", "Mitigated (removed) when", options = ["Touch", "50% (CE)", "Full fill"], group = grpF, tooltip = "Touch = price enters the gap at all. 50% (CE) = price reaches the gap's midpoint. Full fill = price trades through the whole gap. Mitigated gaps are deleted.")
 fvgMax     = input.int(5, "Max FVGs tracked per side", minval = 1, maxval = 50, group = grpF)
 fvgAtr     = input.float(0.25, "Min gap size (× ATR 14)", minval = 0, step = 0.05, group = grpF, tooltip = "Ignores tiny gaps. 0 = keep every gap.")
@@ -68,7 +68,8 @@ bearFvgCol = input.color(#E57373, "Bearish FVG color", group = grpF)
 fvgTransp  = input.int(70, "FVG transparency (0-100)", minval = 0, maxval = 100, group = grpF)
 fvgBorder  = input.bool(false, "Show FVG border", group = grpF)
 fvgCE      = input.bool(false, "Show FVG 50% line (CE)", group = grpF)
-showFvg    = fvgMode != "Off"
+showFvg    = true                  // gaps are always tracked (IRL lines + table need them)
+showBoxes  = fvgMode != "Off"      // only the shaded boxes are optional
 showIrl    = input.bool(true, "IRL lines (nearest gap above / below)", inline = "irl", group = grpF, tooltip = "A labelled line at the edge of the nearest unmitigated gap above and below price: the level price reaches first.")
 irlCol     = input.color(#00897B, "", inline = "irl", group = grpF)
 irlStyleS  = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "irl", group = grpF)
@@ -230,10 +231,10 @@ f_paint(array<box> arr, color fill, color solid) =>
     xEnd = time + (time - time[1]) * 5
     if arr.size() > 0
         for b in arr
-            keep = fvgMode == "All" or b.get_bottom() == irlAbove or b.get_top() == irlBelow
+            keep = showBoxes and (fvgMode == "All" or b.get_bottom() == irlAbove or b.get_top() == irlBelow)
             b.set_right(xEnd)
             b.set_bgcolor(keep ? fill : color.new(fill, 100))
-            b.set_border_color(keep and fvgBorder ? solid : na)
+            b.set_border_color(keep and fvgBorder ? solid : color.new(solid, 100))
             if keep and fvgCE
                 mid = (b.get_top() + b.get_bottom()) / 2
                 ceLines.push(line.new(b.get_left(), mid, xEnd, mid, xloc = xloc.bar_time, color = solid, style = line.style_dashed, width = 1))

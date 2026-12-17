@@ -62,6 +62,17 @@ openStyleS = input.string("Solid", "Line style", options = ["Solid", "Dashed", "
 openLblS   = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpO)
 openPriceTag = input.bool(true, "Price tags on scale", group = grpO)
 
+grpS = "Session levels (Asia / London)"
+showAs    = input.bool(true, "Asia high / low", inline = "as", group = grpS)
+asCol     = input.color(#F9A825, "", inline = "as", group = grpS)
+asSess    = input.session("2000-0000", "", inline = "as", group = grpS, tooltip = "Session window in New York time. Default 20:00-00:00 (ICT Asia range).")
+showLd    = input.bool(true, "London high / low", inline = "ld", group = grpS)
+ldCol     = input.color(#00ACC1, "", inline = "ld", group = grpS)
+ldSess    = input.session("0200-0500", "", inline = "ld", group = grpS, tooltip = "Session window in New York time. Default 02:00-05:00 (ICT London killzone).")
+sessWidth = input.int(1, "Line width & style", minval = 1, maxval = 5, inline = "ss", group = grpS)
+sessStyS  = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "ss", group = grpS)
+sessLblS  = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpS, tooltip = "A ✓ is added once price trades through the level after the session closed. Shown on charts of 1H and below.")
+
 grpF = "Internal liquidity (FVG)"
 fvgMode    = input.string("Nearest only", "FVG boxes (shaded zones)", options = ["Nearest only", "All", "Off"], group = grpF, tooltip = "Shaded gap boxes. Nearest only = just the closest unmitigated gap above and below price. Off hides the boxes; IRL lines still work.")
 mitMode    = input.string("Touch", "Mitigated (removed) when", options = ["Touch", "50% (CE)", "Full fill"], group = grpF, tooltip = "Touch = price enters the gap at all. 50% (CE) = price reaches the gap's midpoint. Full fill = price trades through the whole gap. Mitigated gaps are deleted.")
@@ -654,6 +665,72 @@ plot(barstate.islast and showDO and openPriceTag and f_in(dOpen) ? dOpen : na, "
 plot(barstate.islast and showWO and openPriceTag and f_in(wOpen) ? wOpen : na, "Weekly open", woCol, display = display.price_scale)
 plot(barstate.islast and showMO and openPriceTag and f_in(mOpen) ? mOpen : na, "Monthly open", moCol, display = display.price_scale)
 
+// ───────── Session levels (Asia / London) ─────────
+// latest session's high / low (live while the session is open), and whether it has been taken since
+f_sess(simple string sess) =>
+    inS = not na(time(timeframe.period, sess, "America/New_York"))
+    var float h  = na
+    var float l  = na
+    var int   t0 = na
+    var bool  hT = false
+    var bool  lT = false
+    bool takeH = false
+    bool takeL = false
+    if inS and not inS[1]
+        h  := high
+        l  := low
+        t0 := time
+        hT := false
+        lT := false
+    else if inS
+        h := math.max(h, high)
+        l := math.min(l, low)
+    else if not na(h)
+        if not hT and high > h
+            hT    := true
+            takeH := true
+        if not lT and low < l
+            lT    := true
+            takeL := true
+    [h, l, t0, hT, lT, takeH, takeL]
+
+[asH, asL, asT, asHT, asLT, asTakeH, asTakeL] = f_sess(asSess)
+[ldH, ldL, ldT, ldHT, ldLT, ldTakeH, ldTakeL] = f_sess(ldSess)
+sessOk = chartSec <= 3600
+
+var line  asHL  = line.new(na, na, na, na, xloc = xloc.bar_time)
+var line  asLL  = line.new(na, na, na, na, xloc = xloc.bar_time)
+var line  ldHL  = line.new(na, na, na, na, xloc = xloc.bar_time)
+var line  ldLL  = line.new(na, na, na, na, xloc = xloc.bar_time)
+var label asHLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
+var label asLLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
+var label ldHLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
+var label ldLLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
+
+f_sessLine(line ln, label lb, float y, int x1, bool show, color c, string txt) =>
+    xR = time + (time - time[1]) * lblOffset
+    if show and sessOk and not na(y) and not na(x1) and f_in(y)
+        ln.set_xy1(x1, y)
+        ln.set_xy2(xR, y)
+        ln.set_color(c)
+        ln.set_width(sessWidth)
+        ln.set_style(f_lineStyle(sessStyS))
+        lb.set_xy(xR, y)
+        lb.set_text(txt)
+        lb.set_textcolor(c)
+        lb.set_size(f_size(sessLblS))
+        lb.set_tooltip(txt + " " + str.tostring(y, format.mintick))
+    else
+        ln.set_xy1(na, na)
+        ln.set_xy2(na, na)
+        lb.set_xy(na, na)
+
+if barstate.islast
+    f_sessLine(asHL, asHLb, asH, asT, showAs, asCol, "Asia H" + (asHT ? " ✓" : ""))
+    f_sessLine(asLL, asLLb, asL, asT, showAs, asCol, "Asia L" + (asLT ? " ✓" : ""))
+    f_sessLine(ldHL, ldHLb, ldH, ldT, showLd, ldCol, "LDN H" + (ldHT ? " ✓" : ""))
+    f_sessLine(ldLL, ldLLb, ldL, ldT, showLd, ldCol, "LDN L" + (ldLT ? " ✓" : ""))
+
 // raid markers (range timeframe)
 raidTfOk  = chartSec < timeframe.in_seconds(rangeTf)
 raidShow  = raidTfOk and (raidMode == "All history" or (raidMode == "Recent" and bar_index > last_bar_index - raidBars))
@@ -843,3 +920,7 @@ alertcondition(uBosNow, "Bullish BOS after SSL raid", "{{ticker}}: sell-side swi
 alertcondition(dBosNow, "Bearish BOS after BSL raid", "{{ticker}}: buy-side swing raided, bearish BOS at {{close}}")
 alertcondition(uTapNow, "Bullish setup: retrace into FVG", "{{ticker}}: price retraced into the bullish displacement FVG")
 alertcondition(dTapNow, "Bearish setup: retrace into FVG", "{{ticker}}: price retraced into the bearish displacement FVG")
+alertcondition(asTakeH, "Asia high taken", "{{ticker}}: Asia session high taken at {{high}}")
+alertcondition(asTakeL, "Asia low taken", "{{ticker}}: Asia session low taken at {{low}}")
+alertcondition(ldTakeH, "London high taken", "{{ticker}}: London session high taken at {{high}}")
+alertcondition(ldTakeL, "London low taken", "{{ticker}}: London session low taken at {{low}}")

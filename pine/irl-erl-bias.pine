@@ -65,10 +65,14 @@ fvgMax     = input.int(5, "Max FVGs tracked per side", minval = 1, maxval = 50, 
 fvgAtr     = input.float(0.25, "Min gap size (× ATR 14)", minval = 0, step = 0.05, group = grpF, tooltip = "Ignores tiny gaps. 0 = keep every gap.")
 bullFvgCol = input.color(#81C784, "Bullish FVG color", group = grpF)
 bearFvgCol = input.color(#E57373, "Bearish FVG color", group = grpF)
-fvgTransp  = input.int(80, "FVG transparency (0-100)", minval = 0, maxval = 100, group = grpF)
+fvgTransp  = input.int(70, "FVG transparency (0-100)", minval = 0, maxval = 100, group = grpF)
 fvgBorder  = input.bool(false, "Show FVG border", group = grpF)
 fvgCE      = input.bool(false, "Show FVG 50% line (CE)", group = grpF)
 showFvg    = fvgMode != "Off"
+showIrl    = input.bool(true, "IRL lines (nearest gap above / below)", inline = "irl", group = grpF, tooltip = "A labelled line at the edge of the nearest unmitigated gap above and below price: the level price reaches first.")
+irlCol     = input.color(#00897B, "", inline = "irl", group = grpF)
+irlStyleS  = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "irl", group = grpF)
+irlWidth   = input.int(2, "IRL line width", minval = 1, maxval = 5, group = grpF)
 
 grpT = "Dashboard"
 showTbl = input.bool(true, "Show bias table", group = grpT)
@@ -271,12 +275,12 @@ if barstate.islast
     f_setLine(lQ1, rQ1, rangeStartTime, xR, showQuad, eqCol, 1, quadStyleS)
     f_setLine(lQ3, rQ3, rangeStartTime, xR, showQuad, eqCol, 1, quadStyleS)
     lbHi.set_xy(xR, rHi)
-    lbHi.set_text("BSL" + (bslTaken ? " ✓" : ""))
+    lbHi.set_text("ERL BSL" + (bslTaken ? " ✓" : ""))
     lbHi.set_textcolor(bslCol)
     lbHi.set_size(f_size(erlLblS))
     lbHi.set_tooltip("Buy-side ERL (prior " + rangeTf + " high) " + str.tostring(rHi, format.mintick))
     lbLo.set_xy(xR, rLo)
-    lbLo.set_text("SSL" + (sslTaken ? " ✓" : ""))
+    lbLo.set_text("ERL SSL" + (sslTaken ? " ✓" : ""))
     lbLo.set_textcolor(sslCol)
     lbLo.set_size(f_size(erlLblS))
     lbLo.set_tooltip("Sell-side ERL (prior " + rangeTf + " low) " + str.tostring(rLo, format.mintick))
@@ -470,6 +474,45 @@ if showTbl and barstate.islast and tblLayout == "Full"
     f_row(r, "Next IRL below", fmt(irlBelow))
     r += 1
     f_row(r, "vs Opens", "D " + arrow(dOpen) + "  W " + arrow(wOpen) + "  M " + arrow(mOpen))
+
+// ───────── IRL lines (nearest unmitigated gap edges) ─────────
+f_leftOf(array<box> a1, array<box> a2, float lvl, bool above) =>
+    int left = na
+    for k in array.from(0, 1)
+        src = k == 0 ? a1 : a2
+        if src.size() > 0
+            for b in src
+                edge = above ? b.get_bottom() : b.get_top()
+                if not na(lvl) and edge == lvl
+                    left := b.get_left()
+    left
+
+var line  irlUpL  = line.new(na, na, na, na, xloc = xloc.bar_time)
+var line  irlDnL  = line.new(na, na, na, na, xloc = xloc.bar_time)
+var label irlUpLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
+var label irlDnLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
+
+f_irl(line ln, label lb, float y, int x1, string txt) =>
+    xR = time + (time - time[1]) * lblOffset
+    if showIrl and showFvg and not na(y) and not na(x1)
+        ln.set_xy1(x1, y)
+        ln.set_xy2(xR, y)
+        ln.set_color(irlCol)
+        ln.set_width(irlWidth)
+        ln.set_style(f_lineStyle(irlStyleS))
+        lb.set_xy(xR, y)
+        lb.set_text(txt + " " + fmt(y))
+        lb.set_textcolor(irlCol)
+        lb.set_size(f_size(erlLblS))
+    else
+        ln.set_xy1(na, na)
+        ln.set_xy2(na, na)
+        lb.set_xy(na, na)
+        lb.set_text("")
+
+if barstate.islast
+    f_irl(irlUpL, irlUpLb, irlAbove, f_leftOf(bullFvgs, bearFvgs, irlAbove, true), "IRL ▲")
+    f_irl(irlDnL, irlDnLb, irlBelow, f_leftOf(bullFvgs, bearFvgs, irlBelow, false), "IRL ▼")
 
 // ───────── Alerts ─────────
 f_flip(int b) =>

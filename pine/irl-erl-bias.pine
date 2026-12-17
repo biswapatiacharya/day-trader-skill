@@ -80,6 +80,7 @@ showTbl = input.bool(true, "Show bias table", group = grpT)
 tblLayout = input.string("Compact", "Layout", options = ["Compact", "Full"], group = grpT, tooltip = "Compact = small 3-column grid for phones (tap a bias cell to see why). Full = one row per item with explanations.")
 tblPos  = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Middle Right", "Middle Left", "Bottom Right", "Bottom Left"], group = grpT)
 tblTheme = input.string("Auto", "Theme", options = ["Auto", "Light", "Dark"], group = grpT, tooltip = "Auto matches your chart background.")
+tblPad  = input.int(7, "Gap from chart edge (% of height)", minval = 0, maxval = 40, group = grpT, tooltip = "Pushes the table away from the top (or bottom) edge so the symbol name / legend doesn't cover its first row. Raise it if the top row is hidden.")
 tblSize = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpT)
 show4h  = input.bool(true, "Show 4H bias", group = grpT)
 show1h  = input.bool(true, "Show 1H bias", group = grpT)
@@ -400,13 +401,20 @@ bearTx  = isLight ? #9A3E3E : #F09A9A
 lBullBg = isLight ? #EEF5F0 : #1A2B25
 lBearBg = isLight ? #FAEFEE : #2D1F22
 
-f_pillBg(int b) => b >= 2 ? bullBg : b == 1 ? lBullBg : b <= -2 ? bearBg : b == -1 ? lBearBg : na
+f_pillBg(int b) => b >= 2 ? bullBg : b == 1 ? lBullBg : b <= -2 ? bearBg : b == -1 ? lBearBg : thBg
 f_pillTx(int b) => b > 0 ? bullTx : b < 0 ? bearTx : thText
 zoneB = close > rEq ? -2 : close < rEq ? 2 : 0   // premium styled like bearish, discount like bullish
 
 pos = tblPos == "Top Right" ? position.top_right : tblPos == "Top Left" ? position.top_left : tblPos == "Middle Right" ? position.middle_right : tblPos == "Middle Left" ? position.middle_left : tblPos == "Bottom Right" ? position.bottom_right : position.bottom_left
-var table tb = table.new(pos, 3, 10, bgcolor = thBg, frame_color = thLine, frame_width = 1, border_width = 1, border_color = thLine)
+// table itself is transparent: cells carry the colour, the 1px gaps show the chart as soft grid lines,
+// and an invisible spacer row keeps the table clear of the symbol legend
+var table tb = table.new(pos, 3, 12, bgcolor = na, frame_width = 0, border_width = 1, border_color = color.new(color.black, 100))
 tSz = f_size(tblSize)
+isTopPos = str.startswith(tblPos, "Top")
+isBotPos = str.startswith(tblPos, "Bottom")
+rOff     = isTopPos and tblPad > 0 ? 1 : 0
+if barstate.islast and showTbl and tblPad > 0 and (isTopPos or isBotPos)
+    tb.cell(0, isTopPos ? 0 : 11, "", height = tblPad, bgcolor = na)
 
 arrow(float o) => na(o) ? "–" : close >= o ? "▲" : "▼"
 fmt(float v) => na(v) ? "—" : str.tostring(v, "#.##")
@@ -415,7 +423,7 @@ f_short(int b) => b == 2 ? "BULL" : b == 1 ? "Lean ▲" : b == -2 ? "BEAR" : b =
 
 // one cell: dim = muted caption text, b != 0 = soft bias pill (bold)
 f_c(int c, int r, string t, int b = 0, string tip = "", bool dim = false, string align = text.align_center) =>
-    tb.cell(c, r, t, text_color = dim ? thDim : f_pillTx(b), bgcolor = f_pillBg(b), text_size = tSz, text_halign = align, tooltip = tip, text_formatting = b != 0 ? text.format_bold : text.format_none)
+    tb.cell(c, r + rOff, t, text_color = dim ? thDim : f_pillTx(b), bgcolor = f_pillBg(b), text_size = tSz, text_halign = align, tooltip = tip, text_formatting = b != 0 ? text.format_bold : text.format_none)
 
 // ── Compact (mobile) ──
 f_biasRow(int r, string name, bool ok, int b, float d, string why) =>

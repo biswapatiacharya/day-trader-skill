@@ -29,8 +29,8 @@ eqStyleS   = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"],
 showQuad   = input.bool(true, "Quadrants (25% / 75%)", inline = "q", group = grpR)
 quadStyleS = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "q", group = grpR)
 showZone   = input.bool(true, "Premium / discount shading", inline = "z", group = grpR)
-premCol    = input.color(color.red, "", inline = "z", group = grpR)
-discCol    = input.color(color.teal, "", inline = "z", group = grpR)
+premCol    = input.color(#E57373, "", inline = "z", group = grpR)
+discCol    = input.color(#4DB6AC, "", inline = "z", group = grpR)
 zoneTransp = input.int(88, "Shading transparency (0-100)", minval = 0, maxval = 100, group = grpR)
 erlLblS    = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpR)
 
@@ -63,8 +63,8 @@ fvgMode    = input.string("Nearest only", "Show FVGs", options = ["Nearest only"
 mitMode    = input.string("Touch", "Mitigated (removed) when", options = ["Touch", "50% (CE)", "Full fill"], group = grpF, tooltip = "Touch = price enters the gap at all. 50% (CE) = price reaches the gap's midpoint. Full fill = price trades through the whole gap. Mitigated gaps are deleted.")
 fvgMax     = input.int(5, "Max FVGs tracked per side", minval = 1, maxval = 50, group = grpF)
 fvgAtr     = input.float(0.25, "Min gap size (× ATR 14)", minval = 0, step = 0.05, group = grpF, tooltip = "Ignores tiny gaps. 0 = keep every gap.")
-bullFvgCol = input.color(color.green, "Bullish FVG color", group = grpF)
-bearFvgCol = input.color(color.red, "Bearish FVG color", group = grpF)
+bullFvgCol = input.color(#81C784, "Bullish FVG color", group = grpF)
+bearFvgCol = input.color(#E57373, "Bearish FVG color", group = grpF)
 fvgTransp  = input.int(80, "FVG transparency (0-100)", minval = 0, maxval = 100, group = grpF)
 fvgBorder  = input.bool(false, "Show FVG border", group = grpF)
 fvgCE      = input.bool(false, "Show FVG 50% line (CE)", group = grpF)
@@ -72,8 +72,10 @@ showFvg    = fvgMode != "Off"
 
 grpT = "Dashboard"
 showTbl = input.bool(true, "Show bias table", group = grpT)
-tblPos  = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = grpT)
-tblSize = input.string("Normal", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpT)
+tblLayout = input.string("Compact", "Layout", options = ["Compact", "Full"], group = grpT, tooltip = "Compact = small 3-column grid for phones (tap a bias cell to see why). Full = one row per item with explanations.")
+tblPos  = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Middle Right", "Middle Left", "Bottom Right", "Bottom Left"], group = grpT)
+tblTheme = input.string("Auto", "Theme", options = ["Auto", "Light", "Dark"], group = grpT, tooltip = "Auto matches your chart background.")
+tblSize = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpT)
 show4h  = input.bool(true, "Show 4H bias", group = grpT)
 show1h  = input.bool(true, "Show 1H bias", group = grpT)
 
@@ -379,42 +381,95 @@ plotshape(bslRaidNow, "BSL raid", shape.triangledown, location.abovebar, color.n
 plotshape(sslRaidNow, "SSL raid", shape.triangleup, location.belowbar, color.new(color.teal, 0), size = size.tiny)
 
 // ───────── Dashboard ─────────
-pos = tblPos == "Top Right" ? position.top_right : tblPos == "Top Left" ? position.top_left : tblPos == "Bottom Right" ? position.bottom_right : position.bottom_left
-var table tb = table.new(pos, 2, 10, bgcolor = color.new(#131722, 5), border_width = 1, border_color = color.new(color.gray, 70))
+// Theme: Auto reads the chart background so the table blends in (light cream / dark charts)
+bgLum   = color.r(chart.bg_color) * 0.299 + color.g(chart.bg_color) * 0.587 + color.b(chart.bg_color) * 0.114
+isLight = tblTheme == "Light" or (tblTheme == "Auto" and bgLum > 140)
+thBg    = isLight ? color.new(#FFFDF8, 6) : color.new(#1E222D, 6)
+thText  = isLight ? #3B3833 : #D6D8DE
+thDim   = isLight ? #8A857C : #7E8494
+thLine  = isLight ? color.new(#3B3833, 88) : color.new(#D6D8DE, 88)
+bullBg  = isLight ? #DCEBDF : #1F3A31
+bullTx  = isLight ? #2F6B4F : #7FD1AA
+bearBg  = isLight ? #F4DEDC : #3E2529
+bearTx  = isLight ? #9A3E3E : #F09A9A
+lBullBg = isLight ? #EEF5F0 : #1A2B25
+lBearBg = isLight ? #FAEFEE : #2D1F22
+
+f_pillBg(int b) => b >= 2 ? bullBg : b == 1 ? lBullBg : b <= -2 ? bearBg : b == -1 ? lBearBg : na
+f_pillTx(int b) => b > 0 ? bullTx : b < 0 ? bearTx : thText
+zoneB = close > rEq ? -2 : close < rEq ? 2 : 0   // premium styled like bearish, discount like bullish
+
+pos = tblPos == "Top Right" ? position.top_right : tblPos == "Top Left" ? position.top_left : tblPos == "Middle Right" ? position.middle_right : tblPos == "Middle Left" ? position.middle_left : tblPos == "Bottom Right" ? position.bottom_right : position.bottom_left
+var table tb = table.new(pos, 3, 10, bgcolor = thBg, frame_color = thLine, frame_width = 1, border_width = 1, border_color = thLine)
 tSz = f_size(tblSize)
 
-// vc = na → plain white text; otherwise a solid colored pill with white text
-f_row(int r, string k, string v, color vc) =>
-    tb.cell(0, r, k, text_color = color.new(color.white, 25), text_size = tSz, text_halign = text.align_left)
-    tb.cell(1, r, v, text_color = color.white, bgcolor = na(vc) ? na : color.new(vc, 15), text_size = tSz, text_halign = text.align_left)
-
 arrow(float o) => na(o) ? "–" : close >= o ? "▲" : "▼"
-fmt(float v) => na(v) ? "—" : str.tostring(v, format.mintick)
-f_mtf(bool ok, int b, float d, string tfName) => ok ? f_biasTxt(b) + (na(d) ? "" : "  → " + fmt(d)) : "n/a (chart TF > " + tfName + ")"
+fmt(float v) => na(v) ? "—" : str.tostring(v, "#.##")
+f_tfName(string tf) => tf == "60" ? "1H" : tf == "240" ? "4H" : tf
+f_short(int b) => b == 2 ? "BULL" : b == 1 ? "Lean ▲" : b == -2 ? "BEAR" : b == -1 ? "Lean ▼" : "—"
 
-if showTbl and barstate.islast
+// one cell: dim = muted caption text, b != 0 = soft bias pill (bold)
+f_c(int c, int r, string t, int b = 0, string tip = "", bool dim = false, string align = text.align_center) =>
+    tb.cell(c, r, t, text_color = dim ? thDim : f_pillTx(b), bgcolor = f_pillBg(b), text_size = tSz, text_halign = align, tooltip = tip, text_formatting = b != 0 ? text.format_bold : text.format_none)
+
+// ── Compact (mobile) ──
+f_biasRow(int r, string name, bool ok, int b, float d, string why) =>
+    f_c(0, r, name, 0, "", true)
+    f_c(1, r, ok ? f_short(b) : "n/a", ok ? b : 0, ok ? why : "Chart timeframe is higher than " + name)
+    f_c(2, r, ok ? fmt(d) : "", 0, "Draw on liquidity")
+
+if showTbl and barstate.islast and tblLayout == "Compact"
     int r = 0
-    f_row(r, "Range TF", rangeTf, na)
+    f_c(0, r, "")
+    f_c(1, r, "Bias", 0, "", true)
+    f_c(2, r, "Target", 0, "", true)
     r += 1
-    f_row(r, "Bias", f_biasTxt(bias), f_biasCol(bias))
-    r += 1
-    f_row(r, "Why", reason, na)
-    r += 1
-    f_row(r, "Draw on liquidity", fmt(draw), na(draw) ? na : f_biasCol(bias))
-    r += 1
-    f_row(r, "Zone", zoneTxt, close > rEq ? color.red : color.teal)
+    f_biasRow(r, f_tfName(rangeTf), true, bias, draw, reason)
     r += 1
     if show4h
-        f_row(r, "4H bias", f_mtf(valid4h, b4h, draw4h, "4H"), valid4h ? f_biasCol(b4h) : na)
+        f_biasRow(r, "4H", valid4h, b4h, draw4h, why4h)
         r += 1
     if show1h
-        f_row(r, "1H bias", f_mtf(valid1h, b1h, draw1h, "1H"), valid1h ? f_biasCol(b1h) : na)
+        f_biasRow(r, "1H", valid1h, b1h, draw1h, why1h)
         r += 1
-    f_row(r, "Next IRL above", fmt(irlAbove), na)
+    f_c(0, r, "Zone", 0, "", true)
+    f_c(1, r, close > rEq ? "PREM" : close < rEq ? "DISC" : "EQ", zoneB, zoneTxt + " of the " + f_tfName(rangeTf) + " range")
+    f_c(2, r, "D" + arrow(dOpen) + " W" + arrow(wOpen) + " M" + arrow(mOpen), 0, "Price vs daily / weekly / monthly open")
     r += 1
-    f_row(r, "Next IRL below", fmt(irlBelow), na)
+    f_c(0, r, "IRL", 0, "", true)
+    f_c(1, r, "↑" + fmt(irlAbove), 0, "Nearest unmitigated FVG above")
+    f_c(2, r, "↓" + fmt(irlBelow), 0, "Nearest unmitigated FVG below")
+
+// ── Full ──
+f_row(int r, string k, string v, int b = 0) =>
+    f_c(0, r, k, 0, "", true, text.align_left)
+    f_c(1, r, v, b, "", false, text.align_left)
+
+f_mtf(bool ok, int b, float d, string tfName) => ok ? f_biasTxt(b) + (na(d) ? "" : "  → " + fmt(d)) : "n/a (chart TF > " + tfName + ")"
+
+if showTbl and barstate.islast and tblLayout == "Full"
+    int r = 0
+    f_row(r, "Range TF", f_tfName(rangeTf))
     r += 1
-    f_row(r, "vs Opens", "D " + arrow(dOpen) + "  W " + arrow(wOpen) + "  M " + arrow(mOpen), na)
+    f_row(r, "Bias", f_biasTxt(bias), bias)
+    r += 1
+    f_row(r, "Why", reason)
+    r += 1
+    f_row(r, "Draw on liquidity", fmt(draw))
+    r += 1
+    f_row(r, "Zone", zoneTxt, zoneB)
+    r += 1
+    if show4h
+        f_row(r, "4H bias", f_mtf(valid4h, b4h, draw4h, "4H"), valid4h ? b4h : 0)
+        r += 1
+    if show1h
+        f_row(r, "1H bias", f_mtf(valid1h, b1h, draw1h, "1H"), valid1h ? b1h : 0)
+        r += 1
+    f_row(r, "Next IRL above", fmt(irlAbove))
+    r += 1
+    f_row(r, "Next IRL below", fmt(irlBelow))
+    r += 1
+    f_row(r, "vs Opens", "D " + arrow(dOpen) + "  W " + arrow(wOpen) + "  M " + arrow(mOpen))
 
 // ───────── Alerts ─────────
 f_flip(int b) =>

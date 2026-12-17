@@ -1,0 +1,265 @@
+//@version=6
+// IRL / ERL Bias — open-source rebuild
+// ERL = External Range Liquidity: highs/lows of the prior Day / Week / Month (buy-side above, sell-side below).
+// IRL = Internal Range Liquidity: unfilled Fair Value Gaps inside the range.
+// Bias model (ICT liquidity rotation):
+//   • Sell-side ERL raided and price closes back inside  → BULLISH, draw on buy-side ERL
+//   • Buy-side ERL raided and price closes back inside   → BEARISH, draw on sell-side ERL
+//   • Close accepted beyond an ERL level                   → continuation in that direction
+//   • No raid yet → lean from where the prior candle closed in its own range (above EQ = bullish lean)
+indicator("IRL / ERL Bias", shorttitle = "IRL/ERL Bias", overlay = true, max_boxes_count = 200, max_lines_count = 100, max_labels_count = 100)
+
+// ───────── Inputs ─────────
+grpR = "Dealing Range (ERL)"
+rangeTf   = input.timeframe("D", "Range timeframe", options = ["240", "D", "W", "M"], group = grpR, tooltip = "The prior candle of this timeframe defines the dealing range and its external liquidity.")
+showEq    = input.bool(true, "Show equilibrium (50%)", group = grpR)
+showQuad  = input.bool(true, "Show quadrants (25% / 75%)", group = grpR)
+showZone  = input.bool(true, "Shade premium / discount", group = grpR)
+premCol   = input.color(color.new(color.red, 88), "Premium", inline = "pd", group = grpR)
+discCol   = input.color(color.new(color.teal, 88), "Discount", inline = "pd", group = grpR)
+bslCol    = input.color(color.new(color.blue, 0), "Buy-side ERL", inline = "erl", group = grpR)
+sslCol    = input.color(color.new(color.maroon, 0), "Sell-side ERL", inline = "erl", group = grpR)
+
+grpK = "Key levels"
+showPD = input.bool(true, "PDH / PDL", inline = "k1", group = grpK)
+showPW = input.bool(true, "PWH / PWL", inline = "k1", group = grpK)
+showPM = input.bool(true, "PMH / PML", inline = "k2", group = grpK)
+showYO = input.bool(true, "Yearly open", inline = "k2", group = grpK)
+keyCol = input.color(color.new(color.gray, 0), "Level color", group = grpK)
+
+grpF = "Internal liquidity (FVG)"
+showFvg   = input.bool(true, "Show unfilled FVGs", group = grpF)
+fvgMax    = input.int(10, "Max FVGs kept per side", minval = 1, maxval = 50, group = grpF)
+fvgMinPct = input.float(0.0, "Min gap size (% of price)", minval = 0, step = 0.01, group = grpF)
+bullFvgC  = input.color(color.new(color.green, 80), "Bullish FVG", inline = "f", group = grpF)
+bearFvgC  = input.color(color.new(color.red, 80), "Bearish FVG", inline = "f", group = grpF)
+
+grpT = "Dashboard"
+showTbl = input.bool(true, "Show bias table", group = grpT)
+tblPos  = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = grpT)
+
+// ───────── HTF data (non-repainting: prior completed candle) ─────────
+f_prev(tf) =>
+    [h, l, c] = request.security(syminfo.tickerid, tf, [high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
+    [h, l, c]
+
+[rHi, rLo, rCl] = f_prev(rangeTf)
+[pdh, pdl, _d]  = f_prev("D")
+[pwh, pwl, _w]  = f_prev("W")
+[pmh, pml, _m]  = f_prev("M")
+yOpen           = request.security(syminfo.tickerid, "12M", open, lookahead = barmerge.lookahead_on)
+
+rEq  = math.avg(rHi, rLo)
+rQ1  = rLo + (rHi - rLo) * 0.25
+rQ3  = rLo + (rHi - rLo) * 0.75
+
+// ───────── Current HTF candle tracking (on chart bars) ─────────
+newRange = timeframe.change(rangeTf)
+var float curHi = na
+var float curLo = na
+var int   rangeStartTime = na
+var bool  bslTaken = false
+var bool  sslTaken = false
+var int   lastRaid = 0          // +1 = buy-side raided last, -1 = sell-side raided last
+
+if newRange
+    curHi := high
+    curLo := low
+    rangeStartTime := time
+    bslTaken := false
+    sslTaken := false
+    lastRaid := 0
+else
+    curHi := math.max(nz(curHi, high), high)
+    curLo := math.min(nz(curLo, low), low)
+
+bslRaidNow = not bslTaken and high > rHi
+sslRaidNow = not sslTaken and low < rLo
+if bslRaidNow
+    bslTaken := true
+    lastRaid := 1
+if sslRaidNow
+    sslTaken := true
+    lastRaid := -1
+
+// ───────── Bias engine ─────────
+// 2 = bullish, 1 = lean bullish, 0 = neutral, -1 = lean bearish, -2 = bearish
+int    bias   = 0
+string reason = ""
+float  draw   = na
+
+if close > rHi
+    bias   := 2
+    reason := "Accepted above buy-side ERL"
+    draw   := na
+else if close < rLo
+    bias   := -2
+    reason := "Accepted below sell-side ERL"
+    draw   := na
+else if lastRaid == -1
+    bias   := 2
+    reason := "Sell-side ERL raided, closed back inside"
+    draw   := rHi
+else if lastRaid == 1
+    bias   := -2
+    reason := "Buy-side ERL raided, closed back inside"
+    draw   := rLo
+else if rCl > rEq
+    bias   := 1
+    reason := "No raid yet; prior candle closed in premium"
+    draw   := rHi
+else if rCl < rEq
+    bias   := -1
+    reason := "No raid yet; prior candle closed in discount"
+    draw   := rLo
+else
+    bias   := 0
+    reason := "No raid; prior close at EQ"
+
+biasTxt = bias == 2 ? "BULLISH" : bias == 1 ? "Lean bullish" : bias == -2 ? "BEARISH" : bias == -1 ? "Lean bearish" : "Neutral"
+biasCol = bias > 0 ? color.new(color.teal, 0) : bias < 0 ? color.new(color.red, 0) : color.gray
+zoneTxt = close > rEq ? "Premium" : close < rEq ? "Discount" : "Equilibrium"
+
+// ───────── IRL: Fair Value Gaps ─────────
+var array<box> bullFvgs = array.new<box>()
+var array<box> bearFvgs = array.new<box>()
+
+minGap = close * fvgMinPct / 100
+if showFvg and barstate.isconfirmed
+    if low > high[2] and (low - high[2]) >= minGap
+        bullFvgs.unshift(box.new(time[2], low, time, high[2], xloc = xloc.bar_time, bgcolor = bullFvgC, border_color = na, extend = extend.right))
+    if high < low[2] and (low[2] - high) >= minGap
+        bearFvgs.unshift(box.new(time[2], low[2], time, high, xloc = xloc.bar_time, bgcolor = bearFvgC, border_color = na, extend = extend.right))
+
+// remove filled gaps (price trades through the far edge) and trim
+f_manage(array<box> arr, bool isBull) =>
+    if arr.size() > 0
+        for i = arr.size() - 1 to 0
+            b = arr.get(i)
+            filled = isBull ? low <= b.get_bottom() : high >= b.get_top()
+            if filled or i >= fvgMax
+                b.delete()
+                arr.remove(i)
+
+f_manage(bullFvgs, true)
+f_manage(bearFvgs, false)
+
+// nearest IRL above / below price
+f_nearest(array<box> a1, array<box> a2, bool above) =>
+    float best = na
+    for arr in array.from(0, 1)
+        src = arr == 0 ? a1 : a2
+        if src.size() > 0
+            for b in src
+                lvl = above ? b.get_bottom() : b.get_top()
+                if above and lvl > close
+                    best := na(best) ? lvl : math.min(best, lvl)
+                if not above and lvl < close
+                    best := na(best) ? lvl : math.max(best, lvl)
+    best
+
+irlAbove = f_nearest(bullFvgs, bearFvgs, true)
+irlBelow = f_nearest(bullFvgs, bearFvgs, false)
+
+// ───────── Drawing: dealing range ─────────
+var line  lHi  = line.new(na, na, na, na, xloc = xloc.bar_time, color = bslCol, width = 2)
+var line  lLo  = line.new(na, na, na, na, xloc = xloc.bar_time, color = sslCol, width = 2)
+var line  lEq  = line.new(na, na, na, na, xloc = xloc.bar_time, color = color.gray, style = line.style_dashed)
+var line  lQ1  = line.new(na, na, na, na, xloc = xloc.bar_time, color = color.gray, style = line.style_dotted)
+var line  lQ3  = line.new(na, na, na, na, xloc = xloc.bar_time, color = color.gray, style = line.style_dotted)
+var box   bPrem = box.new(na, na, na, na, xloc = xloc.bar_time, bgcolor = premCol, border_color = na)
+var box   bDisc = box.new(na, na, na, na, xloc = xloc.bar_time, bgcolor = discCol, border_color = na)
+var label lbHi = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), textcolor = bslCol, size = size.small)
+var label lbLo = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), textcolor = sslCol, size = size.small)
+
+f_setLine(line ln, float y, int x1, int x2, bool show) =>
+    if show and not na(y)
+        ln.set_xy1(x1, y)
+        ln.set_xy2(x2, y)
+    else
+        ln.set_xy1(na, na)
+        ln.set_xy2(na, na)
+
+if barstate.islast
+    xR = time + (time - time[1]) * 15
+    f_setLine(lHi, rHi, rangeStartTime, xR, true)
+    f_setLine(lLo, rLo, rangeStartTime, xR, true)
+    f_setLine(lEq, rEq, rangeStartTime, xR, showEq)
+    f_setLine(lQ1, rQ1, rangeStartTime, xR, showQuad)
+    f_setLine(lQ3, rQ3, rangeStartTime, xR, showQuad)
+    lbHi.set_xy(xR, rHi)
+    lbHi.set_text("Buy-side ERL" + (bslTaken ? " ✓ taken" : ""))
+    lbLo.set_xy(xR, rLo)
+    lbLo.set_text("Sell-side ERL" + (sslTaken ? " ✓ taken" : ""))
+    if showZone
+        bPrem.set_lefttop(rangeStartTime, rHi)
+        bPrem.set_rightbottom(xR, rEq)
+        bDisc.set_lefttop(rangeStartTime, rEq)
+        bDisc.set_rightbottom(xR, rLo)
+
+// ───────── Key levels ─────────
+var line kPdh = na
+var line kPdl = na
+var line kPwh = na
+var line kPwl = na
+var line kPmh = na
+var line kPml = na
+var line kYo  = na
+var array<label> kLbls = array.new<label>()
+
+f_key(line ln, float y, bool show, string txt) =>
+    line out = ln
+    if show and not na(y)
+        x1 = time - (time - time[1]) * 60
+        x2 = time + (time - time[1]) * 25
+        if na(out)
+            out := line.new(x1, y, x2, y, xloc = xloc.bar_time, color = keyCol, width = 1)
+        else
+            out.set_xy1(x1, y)
+            out.set_xy2(x2, y)
+        kLbls.push(label.new(x2, y, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), textcolor = keyCol, size = size.small))
+    out
+
+if barstate.islast
+    for lb in kLbls
+        lb.delete()
+    kLbls.clear()
+    kPdh := f_key(kPdh, pdh, showPD, "PDH")
+    kPdl := f_key(kPdl, pdl, showPD, "PDL")
+    kPwh := f_key(kPwh, pwh, showPW, "PWH")
+    kPwl := f_key(kPwl, pwl, showPW, "PWL")
+    kPmh := f_key(kPmh, pmh, showPM, "PMH")
+    kPml := f_key(kPml, pml, showPM, "PML")
+    kYo  := f_key(kYo, yOpen, showYO, "Yearly Open")
+
+// raid markers
+plotshape(bslRaidNow, "Buy-side ERL raid", shape.triangledown, location.abovebar, color.new(color.red, 0), size = size.tiny)
+plotshape(sslRaidNow, "Sell-side ERL raid", shape.triangleup, location.belowbar, color.new(color.teal, 0), size = size.tiny)
+
+// ───────── Dashboard ─────────
+pos = tblPos == "Top Right" ? position.top_right : tblPos == "Top Left" ? position.top_left : tblPos == "Bottom Right" ? position.bottom_right : position.bottom_left
+var table tb = table.new(pos, 2, 7, bgcolor = color.new(color.black, 15), border_width = 1, border_color = color.new(color.gray, 70))
+
+f_row(int r, string k, string v, color vc) =>
+    tb.cell(0, r, k, text_color = color.silver, text_size = size.small, text_halign = text.align_left)
+    tb.cell(1, r, v, text_color = vc, text_size = size.small, text_halign = text.align_left)
+
+fmt(float v) => na(v) ? "—" : str.tostring(v, format.mintick)
+
+if showTbl and barstate.islast
+    f_row(0, "Range TF", rangeTf, color.white)
+    f_row(1, "Bias", biasTxt, biasCol)
+    f_row(2, "Why", reason, color.white)
+    f_row(3, "Draw on liquidity", fmt(draw), biasCol)
+    f_row(4, "Zone", zoneTxt, close > rEq ? color.red : color.teal)
+    f_row(5, "Next IRL above", fmt(irlAbove), color.white)
+    f_row(6, "Next IRL below", fmt(irlBelow), color.white)
+
+// ───────── Alerts ─────────
+var int prevBias = 0
+biasFlip = bias != prevBias and math.sign(bias) != math.sign(prevBias)
+prevBias := bias
+alertcondition(bslRaidNow, "Buy-side ERL raided", "{{ticker}}: buy-side ERL raided at {{high}}")
+alertcondition(sslRaidNow, "Sell-side ERL raided", "{{ticker}}: sell-side ERL raided at {{low}}")
+alertcondition(biasFlip and bias > 0, "Bias turned bullish", "{{ticker}}: IRL/ERL bias turned bullish")
+alertcondition(biasFlip and bias < 0, "Bias turned bearish", "{{ticker}}: IRL/ERL bias turned bearish")

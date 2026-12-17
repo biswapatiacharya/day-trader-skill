@@ -7,7 +7,7 @@
 //   • BSL raided, price back inside       → BEARISH, draw on SSL
 //   • Close accepted beyond BSL / SSL     → continuation, draw on next PDH/PWH/PMH (or lows)
 //   • No raid yet → lean from where the prior candle closed in its own range
-indicator("IRL / ERL Bias", shorttitle = "IRL/ERL Bias", overlay = true, max_boxes_count = 200, max_lines_count = 200, max_labels_count = 100)
+indicator("IRL / ERL Bias", shorttitle = "IRL/ERL Bias", overlay = true, max_boxes_count = 200, max_lines_count = 200, max_labels_count = 100, max_polylines_count = 100, max_bars_back = 5000)
 
 // ───────── Helpers ─────────
 f_lineStyle(string s) => s == "Solid" ? line.style_solid : s == "Dashed" ? line.style_dashed : line.style_dotted
@@ -49,6 +49,11 @@ yoCol     = input.color(color.new(color.blue, 0), "Yearly open color", group = g
 keyWidth  = input.int(2, "Line width", minval = 1, maxval = 5, group = grpK)
 keyStyleS = input.string("Solid", "Line style", options = ["Solid", "Dashed", "Dotted"], group = grpK)
 keyLblS   = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpK)
+showEma   = input.bool(true, "EMA", inline = "ema", group = grpK, tooltip = "Moving-average line (default EMA 800 of close). Only the part inside the visible candles is drawn when 'Keep candles full size' is on.")
+emaLen    = input.int(800, "", minval = 1, maxval = 5000, inline = "ema", group = grpK)
+emaSrc    = input.source(close, "", inline = "ema", group = grpK)
+emaCol    = input.color(#E91E63, "", inline = "ema", group = grpK)
+emaWidth  = input.int(2, "EMA width", minval = 1, maxval = 5, group = grpK)
 
 grpO = "Period opens"
 showDO     = input.bool(true, "Daily open (D)", inline = "do", group = grpO)
@@ -664,6 +669,37 @@ if barstate.islast
 plot(barstate.islast and showDO and openPriceTag and f_in(dOpen) ? dOpen : na, "Daily open", doCol, display = display.price_scale)
 plot(barstate.islast and showWO and openPriceTag and f_in(wOpen) ? wOpen : na, "Weekly open", woCol, display = display.price_scale)
 plot(barstate.islast and showMO and openPriceTag and f_in(mOpen) ? mOpen : na, "Monthly open", moCol, display = display.price_scale)
+
+// ───────── EMA (drawn as polylines over the visible bars, clipped to the visible price range) ─────────
+emaV = ta.ema(emaSrc, emaLen)
+var int visL = na
+if na(visL) and time >= chart.left_visible_bar_time
+    visL := bar_index
+var array<polyline> emaPl = array.new<polyline>()
+var label emaLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
+if barstate.islast
+    for pln in emaPl
+        pln.delete()
+    emaPl.clear()
+    emaLb.set_xy(na, na)
+    if showEma
+        n = math.min(bar_index - nz(visL, math.max(bar_index - 300, 0)), 4999)
+        array<chart.point> pts = array.new<chart.point>()
+        for i = n to 0
+            v  = emaV[i]
+            ok = not na(v) and f_in(v)
+            if ok
+                pts.push(chart.point.from_time(time[i], v))
+            if (not ok or i == 0) and pts.size() > 0
+                if pts.size() >= 2 and emaPl.size() < 90
+                    emaPl.push(polyline.new(pts, xloc = xloc.bar_time, line_color = emaCol, line_width = emaWidth))
+                pts := array.new<chart.point>()
+        if not na(emaV) and f_in(emaV)
+            emaLb.set_xy(time + (time - time[1]) * lblOffset, emaV)
+            emaLb.set_text("EMA " + str.tostring(emaLen))
+            emaLb.set_textcolor(emaCol)
+            emaLb.set_size(f_size(keyLblS))
+plot(barstate.islast and showEma and f_in(emaV) ? emaV : na, "EMA", emaCol, display = display.price_scale)
 
 // ───────── Session levels (Asia / London) ─────────
 // latest session's high / low (live while the session is open), and whether it has been taken since

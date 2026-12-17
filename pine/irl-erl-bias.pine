@@ -80,7 +80,7 @@ showTbl = input.bool(true, "Show bias table", group = grpT)
 tblLayout = input.string("Compact", "Layout", options = ["Compact", "Full"], group = grpT, tooltip = "Compact = small 3-column grid for phones (tap a bias cell to see why). Full = one row per item with explanations.")
 tblPos  = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Middle Right", "Middle Left", "Bottom Right", "Bottom Left"], group = grpT)
 tblTheme = input.string("Auto", "Theme", options = ["Auto", "Light", "Dark"], group = grpT, tooltip = "Auto matches your chart background.")
-tblPad  = input.int(7, "Gap from chart edge (% of height)", minval = 0, maxval = 40, group = grpT, tooltip = "Pushes the table away from the top (or bottom) edge so the symbol name / legend doesn't cover its first row. Raise it if the top row is hidden.")
+tblPad  = input.int(14, "Gap from chart edge (% of height)", minval = 0, maxval = 60, group = grpT, tooltip = "Pushes the table away from the top (or bottom) edge so the symbol name / legend doesn't cover its first row. Raise it if the top row is hidden.")
 tblSize = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpT)
 show4h  = input.bool(true, "Show 4H bias", group = grpT)
 show1h  = input.bool(true, "Show 1H bias", group = grpT)
@@ -414,7 +414,7 @@ isTopPos = str.startswith(tblPos, "Top")
 isBotPos = str.startswith(tblPos, "Bottom")
 rOff     = isTopPos and tblPad > 0 ? 1 : 0
 if barstate.islast and showTbl and tblPad > 0 and (isTopPos or isBotPos)
-    tb.cell(0, isTopPos ? 0 : 11, "", height = tblPad, bgcolor = na)
+    tb.cell(0, isTopPos ? 0 : 11, " ", height = tblPad, bgcolor = na, text_color = color.new(color.white, 100))
 
 arrow(float o) => na(o) ? "–" : close >= o ? "▲" : "▼"
 fmt(float v) => na(v) ? "—" : str.tostring(v, "#.##")

@@ -18,6 +18,8 @@ grpG = "General"
 lblOffset = input.int(10, "Labels: bars to the right of price", minval = 1, maxval = 60, group = grpG)
 fitView   = input.bool(true, "Keep candles full size", group = grpG, tooltip = "Only draws levels inside the price range of the candles on screen, so the indicator never squeezes the chart. Far levels (PMH, PML, yearly open...) appear when price gets near them or you zoom out. Off = draw every level.")
 fitPad    = input.float(0, "Extra room (% of visible range)", minval = 0, maxval = 100, step = 5, group = grpG, tooltip = "Also show levels a bit beyond the visible candles. Higher = more levels, slightly smaller candles.")
+monoOn    = input.bool(false, "One colour for all levels", inline = "mono", group = grpG, tooltip = "Draws every level line and its label (ERL, EQ, IRL, PDH/PDL, PWH/PWL, PMH/PML, yearly open, EMA, D/W/M opens, Asia/London, swing ERL, BOS) in the colour on the right (default black). FVG boxes, shading, raid triangles and the table keep their own colours.")
+monoCol   = input.color(color.black, "", inline = "mono", group = grpG)
 
 grpR = "Dealing Range (ERL)"
 rangeTf    = input.timeframe("D", "Range timeframe", options = ["60", "240", "D", "W", "M"], group = grpR, tooltip = "The prior candle of this timeframe defines the dealing range and its external liquidity.")
@@ -120,6 +122,25 @@ show1h  = input.bool(true, "Show 1H bias", group = grpT)
 show30  = input.bool(false, "Show 30m bias", group = grpT, tooltip = "Needs the chart on 30m or lower (shows n/a otherwise).")
 show15  = input.bool(false, "Show 15m bias", group = grpT, tooltip = "Needs the chart on 15m or lower (shows n/a otherwise).")
 show5   = input.bool(false, "Show 5m bias", group = grpT, tooltip = "Needs the chart on 5m or lower (shows n/a otherwise).")
+
+// one-colour mode: override every level colour
+if monoOn
+    bslCol := monoCol
+    sslCol := monoCol
+    eqCol := monoCol
+    keyHiCol := monoCol
+    keyLoCol := monoCol
+    yoCol := monoCol
+    emaCol := monoCol
+    doCol := monoCol
+    woCol := monoCol
+    moCol := monoCol
+    asCol := monoCol
+    ldCol := monoCol
+    irlCol := monoCol
+    swHiCol := monoCol
+    swLoCol := monoCol
+    bosCol := monoCol
 
 // ───────── HTF data (non-repainting: prior completed candle) ─────────
 f_prev(tf) =>

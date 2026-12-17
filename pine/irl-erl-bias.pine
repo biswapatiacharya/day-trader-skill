@@ -27,6 +27,15 @@ showPM = input.bool(true, "PMH / PML", inline = "k2", group = grpK)
 showYO = input.bool(true, "Yearly open", inline = "k2", group = grpK)
 keyCol = input.color(color.new(color.gray, 0), "Level color", group = grpK)
 
+grpO = "Period opens"
+showDO = input.bool(true, "Daily open (D)", inline = "do", group = grpO)
+doCol  = input.color(color.new(color.green, 0), "", inline = "do", group = grpO)
+showWO = input.bool(true, "Weekly open (W)", inline = "wo", group = grpO)
+woCol  = input.color(color.new(color.orange, 0), "", inline = "wo", group = grpO)
+showMO = input.bool(true, "Monthly open (M)", inline = "mo", group = grpO)
+moCol  = input.color(color.new(color.red, 0), "", inline = "mo", group = grpO)
+openPriceTag = input.bool(true, "Price tags on scale", group = grpO)
+
 grpF = "Internal liquidity (FVG)"
 showFvg   = input.bool(true, "Show unfilled FVGs", group = grpF)
 fvgMax    = input.int(10, "Max FVGs kept per side", minval = 1, maxval = 50, group = grpF)
@@ -48,6 +57,10 @@ f_prev(tf) =>
 [pwh, pwl, _w]  = f_prev("W")
 [pmh, pml, _m]  = f_prev("M")
 yOpen           = request.security(syminfo.tickerid, "12M", open, lookahead = barmerge.lookahead_on)
+// current period opens (known at the period's first bar, so no repaint)
+dOpen = request.security(syminfo.tickerid, "D", open, lookahead = barmerge.lookahead_on)
+wOpen = request.security(syminfo.tickerid, "W", open, lookahead = barmerge.lookahead_on)
+mOpen = request.security(syminfo.tickerid, "M", open, lookahead = barmerge.lookahead_on)
 
 rEq  = math.avg(rHi, rLo)
 rQ1  = rLo + (rHi - rLo) * 0.25
@@ -232,18 +245,60 @@ if barstate.islast
     kPml := f_key(kPml, pml, showPM, "PML")
     kYo  := f_key(kYo, yOpen, showYO, "Yearly Open")
 
+// ───────── Period opens (D / W / M) ─────────
+var int dStart = na
+var int wStart = na
+var int mStart = na
+if timeframe.change("D")
+    dStart := time
+if timeframe.change("W")
+    wStart := time
+if timeframe.change("M")
+    mStart := time
+
+var line  oD = line.new(na, na, na, na, xloc = xloc.bar_time, width = 1)
+var line  oW = line.new(na, na, na, na, xloc = xloc.bar_time, width = 1)
+var line  oM = line.new(na, na, na, na, xloc = xloc.bar_time, width = 1)
+var label oDl = label.new(na, na, "D", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), size = size.small)
+var label oWl = label.new(na, na, "W", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), size = size.small)
+var label oMl = label.new(na, na, "M", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), size = size.small)
+
+f_open(line ln, label lb, float y, int x1, bool show, color c) =>
+    xR = time + (time - time[1]) * 10
+    if show and not na(y) and not na(x1)
+        ln.set_xy1(x1, y)
+        ln.set_xy2(xR, y)
+        ln.set_color(c)
+        lb.set_xy(xR, y)
+        lb.set_textcolor(c)
+    else
+        ln.set_xy1(na, na)
+        ln.set_xy2(na, na)
+        lb.set_xy(na, na)
+
+if barstate.islast
+    f_open(oD, oDl, dOpen, dStart, showDO, doCol)
+    f_open(oW, oWl, wOpen, wStart, showWO, woCol)
+    f_open(oM, oMl, mOpen, mStart, showMO, moCol)
+
+// price-scale tags like the D / W / M markers on the chart
+plot(showDO and openPriceTag ? dOpen : na, "Daily open", doCol, display = display.price_scale)
+plot(showWO and openPriceTag ? wOpen : na, "Weekly open", woCol, display = display.price_scale)
+plot(showMO and openPriceTag ? mOpen : na, "Monthly open", moCol, display = display.price_scale)
+
 // raid markers
 plotshape(bslRaidNow, "Buy-side ERL raid", shape.triangledown, location.abovebar, color.new(color.red, 0), size = size.tiny)
 plotshape(sslRaidNow, "Sell-side ERL raid", shape.triangleup, location.belowbar, color.new(color.teal, 0), size = size.tiny)
 
 // ───────── Dashboard ─────────
 pos = tblPos == "Top Right" ? position.top_right : tblPos == "Top Left" ? position.top_left : tblPos == "Bottom Right" ? position.bottom_right : position.bottom_left
-var table tb = table.new(pos, 2, 7, bgcolor = color.new(color.black, 15), border_width = 1, border_color = color.new(color.gray, 70))
+var table tb = table.new(pos, 2, 8, bgcolor = color.new(color.black, 15), border_width = 1, border_color = color.new(color.gray, 70))
 
 f_row(int r, string k, string v, color vc) =>
     tb.cell(0, r, k, text_color = color.silver, text_size = size.small, text_halign = text.align_left)
     tb.cell(1, r, v, text_color = vc, text_size = size.small, text_halign = text.align_left)
 
+arrow(float o) => na(o) ? "–" : close >= o ? "▲" : "▼"
 fmt(float v) => na(v) ? "—" : str.tostring(v, format.mintick)
 
 if showTbl and barstate.islast
@@ -254,6 +309,7 @@ if showTbl and barstate.islast
     f_row(4, "Zone", zoneTxt, close > rEq ? color.red : color.teal)
     f_row(5, "Next IRL above", fmt(irlAbove), color.white)
     f_row(6, "Next IRL below", fmt(irlBelow), color.white)
+    f_row(7, "vs Opens", "D " + arrow(dOpen) + "  W " + arrow(wOpen) + "  M " + arrow(mOpen), color.white)
 
 // ───────── Alerts ─────────
 var int prevBias = 0

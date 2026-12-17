@@ -79,6 +79,19 @@ irlCol     = input.color(#00897B, "", inline = "irl", group = grpF)
 irlStyleS  = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "irl", group = grpF)
 irlWidth   = input.int(2, "IRL line width", minval = 1, maxval = 5, group = grpF)
 
+grpM = "Setup model: swing ERL → BOS → displacement FVG"
+showSw    = input.bool(true, "Swing ERL lines", inline = "sw", group = grpM, tooltip = "Nearest untaken swing high above (Swing BSL) and swing low below (Swing SSL): the 'old highs / lows' that hold stops.")
+swHiCol   = input.color(#5C6BC0, "", inline = "sw", group = grpM)
+swLoCol   = input.color(#8D6E63, "", inline = "sw", group = grpM)
+swLen     = input.int(5, "Swing strength (bars each side)", minval = 2, maxval = 20, group = grpM, tooltip = "A swing high needs this many lower highs on each side. Higher = fewer, more significant swings.")
+showBos   = input.bool(true, "BOS line", inline = "bos", group = grpM, tooltip = "Break of structure: after a swing low is raided, a candle closes above the last swing high (bullish), or the mirror for bearish.")
+bosCol    = input.color(#757575, "", inline = "bos", group = grpM)
+showDisp  = input.bool(true, "Displacement FVG (setup IRL)", inline = "dsp", group = grpM, tooltip = "The largest FVG left by the move from the raid to the BOS. Price retracing into it is the entry area; it is removed when price closes through it, takes out the raid extreme, or reaches the target.")
+dispBullC = input.color(#43A047, "", inline = "dsp", group = grpM)
+dispBearC = input.color(#E53935, "", inline = "dsp", group = grpM)
+dispTr    = input.int(65, "Setup FVG transparency (0-100)", minval = 0, maxval = 100, group = grpM)
+modelWin  = input.int(40, "Max bars from raid to BOS", minval = 5, maxval = 300, group = grpM)
+
 grpT = "Dashboard"
 showTbl = input.bool(true, "Show bias table", group = grpT)
 tblLayout = input.string("Compact", "Layout", options = ["Compact", "Full"], group = grpT, tooltip = "Compact = small 3-column grid for phones (tap a bias cell to see why). Full = one row per item with explanations.")
@@ -269,6 +282,233 @@ if barstate.islast and showFvg
     ceLines.clear()
     f_paint(bullFvgs, bullC, color.new(bullFvgCol, 0))
     f_paint(bearFvgs, bearC, color.new(bearFvgCol, 0))
+
+// ───────── Setup model: swing ERL → raid → BOS → displacement FVG ─────────
+ph = ta.pivothigh(high, swLen, swLen)
+pl = ta.pivotlow(low, swLen, swLen)
+var array<float> swH  = array.new<float>()
+var array<int>   swHT = array.new<int>()
+var array<float> swL  = array.new<float>()
+var array<int>   swLT = array.new<int>()
+var float lastSH  = na
+var int   lastSHT = na
+var float lastSL  = na
+var int   lastSLT = na
+if not na(ph)
+    swH.unshift(ph)
+    swHT.unshift(time[swLen])
+    lastSH  := ph
+    lastSHT := time[swLen]
+    if swH.size() > 30
+        swH.pop()
+        swHT.pop()
+if not na(pl)
+    swL.unshift(pl)
+    swLT.unshift(time[swLen])
+    lastSL  := pl
+    lastSLT := time[swLen]
+    if swL.size() > 30
+        swL.pop()
+        swLT.pop()
+
+// a swing level is liquidity until price trades through it
+f_sweep(array<float> lv, array<int> lt, bool isHigh) =>
+    bool hit = false
+    if lv.size() > 0
+        for i = lv.size() - 1 to 0
+            if isHigh ? high > lv.get(i) : low < lv.get(i)
+                hit := true
+                lv.remove(i)
+                lt.remove(i)
+    hit
+
+bearSweep = f_sweep(swH, swHT, true)    // swing high (buy-side ERL) taken
+bullSweep = f_sweep(swL, swLT, false)   // swing low (sell-side ERL) taken
+
+// nearest untaken swing level above / below price
+f_near(array<float> lv, array<int> lt, bool above) =>
+    float best = na
+    int   bt   = na
+    if lv.size() > 0
+        for i = 0 to lv.size() - 1
+            v = lv.get(i)
+            if (above ? v > close : v < close) and (na(best) or (above ? v < best : v > best))
+                best := v
+                bt   := lt.get(i)
+    [best, bt]
+
+[nSH, nSHT] = f_near(swH, swHT, true)
+[nSL, nSLT] = f_near(swL, swLT, false)
+
+// state: 0 idle, 1 raided (waiting for BOS), 2 BOS confirmed (setup live)
+var int   uState = 0
+var float uBos   = na
+var int   uBosT  = na
+var int   uRaidB = na
+var int   uRaidT = na
+var float uExt   = na
+var int   uBosB  = na
+var float uTop   = na
+var float uBot   = na
+var int   uFT    = na
+var float uTgt   = na
+var bool  uTap   = false
+var int   dState = 0
+var float dBos   = na
+var int   dBosT  = na
+var int   dRaidB = na
+var int   dRaidT = na
+var float dExt   = na
+var int   dBosB  = na
+var float dTop   = na
+var float dBot   = na
+var int   dFT    = na
+var float dTgt   = na
+var bool  dTap   = false
+bool uBosNow = false
+bool uTapNow = false
+bool dBosNow = false
+bool dTapNow = false
+
+if barstate.isconfirmed
+    // ── bullish: sell-side swing raided → close above last swing high → bullish displacement FVG
+    if bullSweep
+        uState := 1
+        uBos   := lastSH
+        uBosT  := lastSHT
+        uRaidB := bar_index
+        uRaidT := time
+        uExt   := low
+        uFT    := na
+        uTap   := false
+    else if uState == 1
+        uExt := math.min(uExt, low)
+    bullGap = low > high[2] and (low - high[2]) >= minGap
+    if bullGap and uState >= 1 and time[2] >= uRaidT and (uState == 1 or (na(uFT) and bar_index - uBosB <= 2))
+        if na(uFT) or (low - high[2]) > (uTop - uBot)
+            uTop := low
+            uBot := high[2]
+            uFT  := time[2]
+    if uState == 1
+        if na(uBos) or bar_index - uRaidB > modelWin
+            uState := 0
+        else if close > uBos
+            uState  := 2
+            uBosNow := true
+            uBosB   := bar_index
+            uTgt    := nSH
+    else if uState == 2
+        if na(uFT)
+            if bar_index - uBosB > 2
+                uState := 0
+        else
+            if not uTap and bar_index > uBosB and low <= uTop
+                uTap    := true
+                uTapNow := true
+            if close < uBot or low < uExt or (not na(uTgt) and high >= uTgt)
+                uState := 0
+
+    // ── bearish: buy-side swing raided → close below last swing low → bearish displacement FVG
+    if bearSweep
+        dState := 1
+        dBos   := lastSL
+        dBosT  := lastSLT
+        dRaidB := bar_index
+        dRaidT := time
+        dExt   := high
+        dFT    := na
+        dTap   := false
+    else if dState == 1
+        dExt := math.max(dExt, high)
+    bearGap = high < low[2] and (low[2] - high) >= minGap
+    if bearGap and dState >= 1 and time[2] >= dRaidT and (dState == 1 or (na(dFT) and bar_index - dBosB <= 2))
+        if na(dFT) or (low[2] - high) > (dTop - dBot)
+            dTop := low[2]
+            dBot := high
+            dFT  := time[2]
+    if dState == 1
+        if na(dBos) or bar_index - dRaidB > modelWin
+            dState := 0
+        else if close < dBos
+            dState  := 2
+            dBosNow := true
+            dBosB   := bar_index
+            dTgt    := nSL
+    else if dState == 2
+        if na(dFT)
+            if bar_index - dBosB > 2
+                dState := 0
+        else
+            if not dTap and bar_index > dBosB and high >= dBot
+                dTap    := true
+                dTapNow := true
+            if close > dTop or high > dExt or (not na(dTgt) and low <= dTgt)
+                dState := 0
+
+// BOS lines: latest bullish and bearish break only
+var line  uBosL  = line.new(na, na, na, na, xloc = xloc.bar_time, style = line.style_solid, width = 1)
+var label uBosLb = label.new(na, na, "BOS", xloc = xloc.bar_time, style = label.style_label_down, color = color.new(color.white, 100), size = size.tiny)
+var line  dBosL  = line.new(na, na, na, na, xloc = xloc.bar_time, style = line.style_solid, width = 1)
+var label dBosLb = label.new(na, na, "BOS", xloc = xloc.bar_time, style = label.style_label_up, color = color.new(color.white, 100), size = size.tiny)
+if showBos and uBosNow
+    uBosL.set_xy1(uBosT, uBos)
+    uBosL.set_xy2(time, uBos)
+    uBosL.set_color(bosCol)
+    uBosLb.set_xy(int(math.avg(uBosT, time)), uBos)
+    uBosLb.set_textcolor(bosCol)
+if showBos and dBosNow
+    dBosL.set_xy1(dBosT, dBos)
+    dBosL.set_xy2(time, dBos)
+    dBosL.set_color(bosCol)
+    dBosLb.set_xy(int(math.avg(dBosT, time)), dBos)
+    dBosLb.set_textcolor(bosCol)
+
+// swing ERL lines + live setup boxes
+var line  swHiL  = line.new(na, na, na, na, xloc = xloc.bar_time, style = line.style_dotted, width = 1)
+var line  swLoL  = line.new(na, na, na, na, xloc = xloc.bar_time, style = line.style_dotted, width = 1)
+var label swHiLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), size = size.tiny)
+var label swLoLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), size = size.tiny)
+var box   uBox   = na
+var box   dBox   = na
+
+f_swLine(line ln, label lb, float y, int x1, color c, string txt) =>
+    xR = time + (time - time[1]) * lblOffset
+    if showSw and not na(y) and not na(x1) and f_in(y)
+        ln.set_xy1(x1, y)
+        ln.set_xy2(xR, y)
+        ln.set_color(c)
+        lb.set_xy(xR, y)
+        lb.set_text(txt + " " + str.tostring(y, "#.##"))
+        lb.set_textcolor(c)
+    else
+        ln.set_xy1(na, na)
+        ln.set_xy2(na, na)
+        lb.set_xy(na, na)
+
+f_setupBox(box old, bool live, int x1, float top, float bot, color c, string txt) =>
+    if not na(old)
+        box.delete(old)
+    box nb = na
+    if showDisp and live and not na(x1) and f_in(top) and f_in(bot)
+        xR = time + (time - time[1]) * 5
+        nb := box.new(x1, top, xR, bot, xloc = xloc.bar_time, bgcolor = color.new(c, dispTr), border_color = color.new(c, 30), text = txt, text_size = size.tiny, text_color = c, text_halign = text.align_right, text_valign = text.align_center)
+    nb
+
+if barstate.islast
+    f_swLine(swHiL, swHiLb, nSH, nSHT, swHiCol, "Swing BSL")
+    f_swLine(swLoL, swLoLb, nSL, nSLT, swLoCol, "Swing SSL")
+    uBox := f_setupBox(uBox, uState == 2, uFT, uTop, uBot, dispBullC, uTap ? "IRL setup ▲ (tapped)" : "IRL setup ▲")
+    dBox := f_setupBox(dBox, dState == 2, dFT, dTop, dBot, dispBearC, dTap ? "IRL setup ▼ (tapped)" : "IRL setup ▼")
+
+// model summary for the table (most recent side wins)
+uLive = uState == 2 and not na(uFT)
+dLive = dState == 2 and not na(dFT)
+useUp = uLive and (not dLive or uBosB >= dBosB)
+useDn = dLive and not useUp
+mTxt  = useUp ? (uTap ? "▲ in FVG" : "▲ BOS") : useDn ? (dTap ? "▼ in FVG" : "▼ BOS") : uState == 1 and (dState != 1 or uRaidB >= dRaidB) ? "▲ raid" : dState == 1 ? "▼ raid" : "—"
+mB    = useUp ? 2 : useDn ? -2 : mTxt == "▲ raid" ? 1 : mTxt == "▼ raid" ? -1 : 0
+mTgt  = useUp ? uTgt : useDn ? dTgt : na
+mTip  = "Swing model. raid = a swing low (▲) / high (▼) was taken, waiting for BOS. BOS = structure broke, wait for a retrace into the setup FVG. in FVG = price has retraced into it. Target = next untaken swing level."
 
 // ───────── Drawing: dealing range ─────────
 var line  lHi   = line.new(na, na, na, na, xloc = xloc.bar_time)
@@ -488,6 +728,10 @@ if showTbl and barstate.islast and tblLayout == "Compact"
     if show5
         f_biasRow(r, "5m", valid5, b5, draw5, why5)
         r += 1
+    f_c(0, r, "Setup", 0, "", true)
+    f_c(1, r, mTxt, mB, mTip)
+    f_c(2, r, fmt(mTgt), 0, "Model target: next untaken swing level")
+    r += 1
     f_c(0, r, "Zone", 0, "", true)
     f_c(1, r, close > rEq ? "PREM" : close < rEq ? "DISC" : "EQ", zoneB, zoneTxt + " of the " + f_tfName(rangeTf) + " range")
     f_c(2, r, "D" + arrow(dOpen) + " W" + arrow(wOpen) + " M" + arrow(mOpen), 0, "Price vs daily / weekly / monthly open")
@@ -530,6 +774,8 @@ if showTbl and barstate.islast and tblLayout == "Full"
     if show5
         f_row(r, "5m bias", f_mtf(valid5, b5, draw5, "5m"), valid5 ? b5 : 0)
         r += 1
+    f_row(r, "Setup (swing model)", mTxt + (na(mTgt) ? "" : "  → " + fmt(mTgt)), mB)
+    r += 1
     f_row(r, "Next IRL above", fmt(irlAbove))
     r += 1
     f_row(r, "Next IRL below", fmt(irlBelow))
@@ -593,3 +839,7 @@ alertcondition(flip4h and b4h > 0, "4H bias turned bullish", "{{ticker}}: 4H bia
 alertcondition(flip4h and b4h < 0, "4H bias turned bearish", "{{ticker}}: 4H bias turned bearish")
 alertcondition(flip1h and b1h > 0, "1H bias turned bullish", "{{ticker}}: 1H bias turned bullish")
 alertcondition(flip1h and b1h < 0, "1H bias turned bearish", "{{ticker}}: 1H bias turned bearish")
+alertcondition(uBosNow, "Bullish BOS after SSL raid", "{{ticker}}: sell-side swing raided, bullish BOS at {{close}}")
+alertcondition(dBosNow, "Bearish BOS after BSL raid", "{{ticker}}: buy-side swing raided, bearish BOS at {{close}}")
+alertcondition(uTapNow, "Bullish setup: retrace into FVG", "{{ticker}}: price retraced into the bullish displacement FVG")
+alertcondition(dTapNow, "Bearish setup: retrace into FVG", "{{ticker}}: price retraced into the bearish displacement FVG")

@@ -16,6 +16,8 @@ f_size(string s) => s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "
 // ───────── Inputs ─────────
 grpG = "General"
 lblOffset = input.int(10, "Labels: bars to the right of price", minval = 1, maxval = 60, group = grpG)
+fitView   = input.bool(true, "Keep candles full size", group = grpG, tooltip = "Only draws levels inside the price range of the candles on screen, so the indicator never squeezes the chart. Far levels (PMH, PML, yearly open...) appear when price gets near them or you zoom out. Off = draw every level.")
+fitPad    = input.float(0, "Extra room (% of visible range)", minval = 0, maxval = 100, step = 5, group = grpG, tooltip = "Also show levels a bit beyond the visible candles. Higher = more levels, slightly smaller candles.")
 
 grpR = "Dealing Range (ERL)"
 rangeTf    = input.timeframe("D", "Range timeframe", options = ["60", "240", "D", "W", "M"], group = grpR, tooltip = "The prior candle of this timeframe defines the dealing range and its external liquidity.")
@@ -185,6 +187,15 @@ valid30  = chartSec <= timeframe.in_seconds("30")
 valid15  = chartSec <= timeframe.in_seconds("15")
 valid5   = chartSec <= timeframe.in_seconds("5")
 
+// visible price range of the candles on screen (script recalculates on scroll / zoom)
+var float vHi = na
+var float vLo = na
+if time >= chart.left_visible_bar_time and time <= chart.right_visible_bar_time
+    vHi := na(vHi) ? high : math.max(vHi, high)
+    vLo := na(vLo) ? low : math.min(vLo, low)
+vPad = (vHi - vLo) * fitPad / 100
+f_in(float y) => not fitView or na(vHi) or na(y) or (y <= vHi + vPad and y >= vLo - vPad)
+
 rEq  = math.avg(rHi, rLo)
 rQ1  = rLo + (rHi - rLo) * 0.25
 rQ3  = rLo + (rHi - rLo) * 0.75
@@ -243,8 +254,9 @@ f_paint(array<box> arr, color fill, color solid) =>
     xEnd = time + (time - time[1]) * 5
     if arr.size() > 0
         for b in arr
-            keep = showBoxes and (fvgMode == "All" or b.get_bottom() == irlAbove or b.get_top() == irlBelow)
-            b.set_right(xEnd)
+            keep = showBoxes and (fvgMode == "All" or b.get_bottom() == irlAbove or b.get_top() == irlBelow) and f_in(b.get_top()) and f_in(b.get_bottom())
+            // hidden boxes shrink back to their own 3 candles, so they can't stretch the price scale
+            b.set_right(keep ? xEnd : b.get_left())
             b.set_bgcolor(keep ? fill : color.new(fill, 100))
             b.set_border_color(keep and fvgBorder ? solid : color.new(solid, 100))
             if keep and fvgCE
@@ -270,7 +282,7 @@ var label lbHi  = label.new(na, na, "", xloc = xloc.bar_time, style = label.styl
 var label lbLo  = label.new(na, na, "", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100))
 
 f_setLine(line ln, float y, int x1, int x2, bool show, color c, int w, string st) =>
-    if show and not na(y)
+    if show and not na(y) and f_in(y)
         ln.set_xy1(x1, y)
         ln.set_xy2(x2, y)
         ln.set_color(c)
@@ -287,23 +299,32 @@ if barstate.islast
     f_setLine(lEq, rEq, rangeStartTime, xR, showEq, eqCol, 1, eqStyleS)
     f_setLine(lQ1, rQ1, rangeStartTime, xR, showQuad, eqCol, 1, quadStyleS)
     f_setLine(lQ3, rQ3, rangeStartTime, xR, showQuad, eqCol, 1, quadStyleS)
-    lbHi.set_xy(xR, rHi)
+    lbHi.set_xy(xR, f_in(rHi) ? rHi : na)
     lbHi.set_text("ERL BSL" + (bslTaken ? " ✓" : ""))
     lbHi.set_textcolor(bslCol)
     lbHi.set_size(f_size(erlLblS))
     lbHi.set_tooltip("Buy-side ERL (prior " + rangeTf + " high) " + str.tostring(rHi, format.mintick))
-    lbLo.set_xy(xR, rLo)
+    lbLo.set_xy(xR, f_in(rLo) ? rLo : na)
     lbLo.set_text("ERL SSL" + (sslTaken ? " ✓" : ""))
     lbLo.set_textcolor(sslCol)
     lbLo.set_size(f_size(erlLblS))
     lbLo.set_tooltip("Sell-side ERL (prior " + rangeTf + " low) " + str.tostring(rLo, format.mintick))
     if showZone
-        bPrem.set_lefttop(rangeStartTime, rHi)
-        bPrem.set_rightbottom(xR, rEq)
-        bPrem.set_bgcolor(color.new(premCol, zoneTransp))
-        bDisc.set_lefttop(rangeStartTime, rEq)
-        bDisc.set_rightbottom(xR, rLo)
-        bDisc.set_bgcolor(color.new(discCol, zoneTransp))
+        // clip the shading to the visible candles so it never stretches the scale
+        clipOn = fitView and not na(vHi)
+        zTop = clipOn ? math.min(rHi, vHi + vPad) : rHi
+        zBot = clipOn ? math.max(rLo, vLo - vPad) : rLo
+        inRng = zTop >= zBot
+        pTop = inRng ? zTop : vLo
+        pBot = inRng ? math.min(math.max(rEq, zBot), zTop) : vLo
+        dTop = inRng ? math.max(math.min(rEq, zTop), zBot) : vLo
+        dBot = inRng ? zBot : vLo
+        bPrem.set_lefttop(rangeStartTime, pTop)
+        bPrem.set_rightbottom(xR, pBot)
+        bPrem.set_bgcolor(pTop > pBot ? color.new(premCol, zoneTransp) : color.new(premCol, 100))
+        bDisc.set_lefttop(rangeStartTime, dTop)
+        bDisc.set_rightbottom(xR, dBot)
+        bDisc.set_bgcolor(dTop > dBot ? color.new(discCol, zoneTransp) : color.new(discCol, 100))
 
 // ───────── Key levels ─────────
 var line kPdh = na
@@ -317,7 +338,7 @@ var array<label> kLbls = array.new<label>()
 
 f_key(line ln, float y, bool show, string txt, color c) =>
     line out = ln
-    if show and not na(y)
+    if show and not na(y) and f_in(y)
         x1 = time - (time - time[1]) * 60
         x2 = time + (time - time[1]) * lblOffset
         if na(out)
@@ -370,7 +391,7 @@ var label oMl = label.new(na, na, "M", xloc = xloc.bar_time, style = label.style
 
 f_open(line ln, label lb, float y, int x1, bool show, color c) =>
     xR = time + (time - time[1]) * lblOffset
-    if show and not na(y) and not na(x1)
+    if show and not na(y) and not na(x1) and f_in(y)
         ln.set_xy1(x1, y)
         ln.set_xy2(xR, y)
         ln.set_color(c)
@@ -389,9 +410,9 @@ if barstate.islast
     f_open(oW, oWl, wOpen, wStart, showWO, woCol)
     f_open(oM, oMl, mOpen, mStart, showMO, moCol)
 
-plot(showDO and openPriceTag ? dOpen : na, "Daily open", doCol, display = display.price_scale)
-plot(showWO and openPriceTag ? wOpen : na, "Weekly open", woCol, display = display.price_scale)
-plot(showMO and openPriceTag ? mOpen : na, "Monthly open", moCol, display = display.price_scale)
+plot(barstate.islast and showDO and openPriceTag and f_in(dOpen) ? dOpen : na, "Daily open", doCol, display = display.price_scale)
+plot(barstate.islast and showWO and openPriceTag and f_in(wOpen) ? wOpen : na, "Weekly open", woCol, display = display.price_scale)
+plot(barstate.islast and showMO and openPriceTag and f_in(mOpen) ? mOpen : na, "Monthly open", moCol, display = display.price_scale)
 
 // raid markers (range timeframe)
 raidTfOk  = chartSec < timeframe.in_seconds(rangeTf)
@@ -534,7 +555,7 @@ var label irlDnLb = label.new(na, na, "", xloc = xloc.bar_time, style = label.st
 
 f_irl(line ln, label lb, float y, int x1, string txt) =>
     xR = time + (time - time[1]) * lblOffset
-    if showIrl and showFvg and not na(y) and not na(x1)
+    if showIrl and showFvg and not na(y) and not na(x1) and f_in(y)
         ln.set_xy1(x1, y)
         ln.set_xy2(xR, y)
         ln.set_color(irlCol)

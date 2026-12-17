@@ -33,6 +33,8 @@ premCol    = input.color(#E57373, "", inline = "z", group = grpR)
 discCol    = input.color(#4DB6AC, "", inline = "z", group = grpR)
 zoneTransp = input.int(88, "Shading transparency (0-100)", minval = 0, maxval = 100, group = grpR)
 erlLblS    = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpR)
+raidMode   = input.string("Recent", "Raid triangles", options = ["Off", "Recent", "All history"], inline = "rd", group = grpR, tooltip = "Red ▼ = price ran above the prior candle's high (BSL raid). Green ▲ = ran below its low (SSL raid). Recent = only the last N bars (number on the right). Hidden automatically when the chart timeframe is the same as or higher than the range timeframe.")
+raidBars   = input.int(30, "", minval = 1, maxval = 500, inline = "rd", group = grpR)
 
 grpK = "Key levels"
 showPD    = input.bool(true, "PDH / PDL", group = grpK)
@@ -84,6 +86,9 @@ tblPad  = input.int(14, "Gap from chart edge (% of height)", minval = 0, maxval 
 tblSize = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = grpT)
 show4h  = input.bool(true, "Show 4H bias", group = grpT)
 show1h  = input.bool(true, "Show 1H bias", group = grpT)
+show30  = input.bool(false, "Show 30m bias", group = grpT, tooltip = "Needs the chart on 30m or lower (shows n/a otherwise).")
+show15  = input.bool(false, "Show 15m bias", group = grpT, tooltip = "Needs the chart on 15m or lower (shows n/a otherwise).")
+show5   = input.bool(false, "Show 5m bias", group = grpT, tooltip = "Needs the chart on 5m or lower (shows n/a otherwise).")
 
 // ───────── HTF data (non-repainting: prior completed candle) ─────────
 f_prev(tf) =>
@@ -169,10 +174,16 @@ f_biasCol(int b) => b > 0 ? color.teal : b < 0 ? color.red : color.gray
 [bias, reason, draw, rHi, rLo, bslTaken, sslTaken, rangeStartTime, bslRaidNow, sslRaidNow] = f_bias(rangeTf)
 [b4h, why4h, draw4h, h4h, l4h, bT4h, sT4h, st4h, rb4h, rs4h] = f_bias("240")
 [b1h, why1h, draw1h, h1h, l1h, bT1h, sT1h, st1h, rb1h, rs1h] = f_bias("60")
+[b30, why30, draw30, _h30, _l30, _bT30, _sT30, _st30, _rb30, _rs30] = f_bias("30")
+[b15, why15, draw15, _h15, _l15, _bT15, _sT15, _st15, _rb15, _rs15] = f_bias("15")
+[b5, why5, draw5, _h5, _l5, _bT5, _sT5, _st5, _rb5, _rs5] = f_bias("5")
 
 chartSec = timeframe.in_seconds()
 valid4h  = chartSec <= timeframe.in_seconds("240")
 valid1h  = chartSec <= timeframe.in_seconds("60")
+valid30  = chartSec <= timeframe.in_seconds("30")
+valid15  = chartSec <= timeframe.in_seconds("15")
+valid5   = chartSec <= timeframe.in_seconds("5")
 
 rEq  = math.avg(rHi, rLo)
 rQ1  = rLo + (rHi - rLo) * 0.25
@@ -383,8 +394,10 @@ plot(showWO and openPriceTag ? wOpen : na, "Weekly open", woCol, display = displ
 plot(showMO and openPriceTag ? mOpen : na, "Monthly open", moCol, display = display.price_scale)
 
 // raid markers (range timeframe)
-plotshape(bslRaidNow, "BSL raid", shape.triangledown, location.abovebar, color.new(color.red, 0), size = size.tiny)
-plotshape(sslRaidNow, "SSL raid", shape.triangleup, location.belowbar, color.new(color.teal, 0), size = size.tiny)
+raidTfOk  = chartSec < timeframe.in_seconds(rangeTf)
+raidShow  = raidTfOk and (raidMode == "All history" or (raidMode == "Recent" and bar_index > last_bar_index - raidBars))
+plotshape(raidShow and bslRaidNow, "BSL raid", shape.triangledown, location.abovebar, color.new(color.red, 0), size = size.tiny)
+plotshape(raidShow and sslRaidNow, "SSL raid", shape.triangleup, location.belowbar, color.new(color.teal, 0), size = size.tiny)
 
 // ───────── Dashboard ─────────
 // Theme: Auto reads the chart background so the table blends in (light cream / dark charts)
@@ -408,17 +421,17 @@ zoneB = close > rEq ? -2 : close < rEq ? 2 : 0   // premium styled like bearish,
 pos = tblPos == "Top Right" ? position.top_right : tblPos == "Top Left" ? position.top_left : tblPos == "Middle Right" ? position.middle_right : tblPos == "Middle Left" ? position.middle_left : tblPos == "Bottom Right" ? position.bottom_right : position.bottom_left
 // table itself is transparent: cells carry the colour, the 1px gaps show the chart as soft grid lines,
 // and an invisible spacer row keeps the table clear of the symbol legend
-var table tb = table.new(pos, 3, 12, bgcolor = na, frame_width = 0, border_width = 1, border_color = color.new(color.black, 100))
+var table tb = table.new(pos, 3, 16, bgcolor = na, frame_width = 0, border_width = 1, border_color = color.new(color.black, 100))
 tSz = f_size(tblSize)
 isTopPos = str.startswith(tblPos, "Top")
 isBotPos = str.startswith(tblPos, "Bottom")
 rOff     = isTopPos and tblPad > 0 ? 1 : 0
 if barstate.islast and showTbl and tblPad > 0 and (isTopPos or isBotPos)
-    tb.cell(0, isTopPos ? 0 : 11, " ", height = tblPad, bgcolor = na, text_color = color.new(color.white, 100))
+    tb.cell(0, isTopPos ? 0 : 15, " ", height = tblPad, bgcolor = na, text_color = color.new(color.white, 100))
 
 arrow(float o) => na(o) ? "–" : close >= o ? "▲" : "▼"
 fmt(float v) => na(v) ? "—" : str.tostring(v, "#.##")
-f_tfName(string tf) => tf == "60" ? "1H" : tf == "240" ? "4H" : tf
+f_tfName(string tf) => tf == "60" ? "1H" : tf == "240" ? "4H" : tf == "30" ? "30m" : tf == "15" ? "15m" : tf == "5" ? "5m" : tf
 f_short(int b) => b == 2 ? "BULL" : b == 1 ? "Lean ▲" : b == -2 ? "BEAR" : b == -1 ? "Lean ▼" : "—"
 
 // one cell: dim = muted caption text, b != 0 = soft bias pill (bold)
@@ -444,6 +457,15 @@ if showTbl and barstate.islast and tblLayout == "Compact"
         r += 1
     if show1h
         f_biasRow(r, "1H", valid1h, b1h, draw1h, why1h)
+        r += 1
+    if show30
+        f_biasRow(r, "30m", valid30, b30, draw30, why30)
+        r += 1
+    if show15
+        f_biasRow(r, "15m", valid15, b15, draw15, why15)
+        r += 1
+    if show5
+        f_biasRow(r, "5m", valid5, b5, draw5, why5)
         r += 1
     f_c(0, r, "Zone", 0, "", true)
     f_c(1, r, close > rEq ? "PREM" : close < rEq ? "DISC" : "EQ", zoneB, zoneTxt + " of the " + f_tfName(rangeTf) + " range")
@@ -477,6 +499,15 @@ if showTbl and barstate.islast and tblLayout == "Full"
         r += 1
     if show1h
         f_row(r, "1H bias", f_mtf(valid1h, b1h, draw1h, "1H"), valid1h ? b1h : 0)
+        r += 1
+    if show30
+        f_row(r, "30m bias", f_mtf(valid30, b30, draw30, "30m"), valid30 ? b30 : 0)
+        r += 1
+    if show15
+        f_row(r, "15m bias", f_mtf(valid15, b15, draw15, "15m"), valid15 ? b15 : 0)
+        r += 1
+    if show5
+        f_row(r, "5m bias", f_mtf(valid5, b5, draw5, "5m"), valid5 ? b5 : 0)
         r += 1
     f_row(r, "Next IRL above", fmt(irlAbove))
     r += 1

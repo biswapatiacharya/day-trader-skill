@@ -37,15 +37,17 @@ moCol  = input.color(color.new(color.red, 0), "", inline = "mo", group = grpO)
 openPriceTag = input.bool(true, "Price tags on scale", group = grpO)
 
 grpF = "Internal liquidity (FVG)"
-showFvg   = input.bool(true, "Show unfilled FVGs", group = grpF)
-fvgMax    = input.int(10, "Max FVGs kept per side", minval = 1, maxval = 50, group = grpF)
-fvgMinPct = input.float(0.0, "Min gap size (% of price)", minval = 0, step = 0.01, group = grpF)
+fvgMode   = input.string("Nearest only", "Show FVGs", options = ["Nearest only", "All", "Off"], group = grpF, tooltip = "Nearest only = just the closest unfilled gap above and below price (the next IRL targets). All = every tracked gap.")
+fvgMax    = input.int(5, "Max FVGs tracked per side", minval = 1, maxval = 50, group = grpF)
+fvgAtr    = input.float(0.25, "Min gap size (× ATR 14)", minval = 0, step = 0.05, group = grpF, tooltip = "Ignores tiny gaps. 0 = keep every gap.")
+showFvg   = fvgMode != "Off"
 bullFvgC  = input.color(color.new(color.green, 80), "Bullish FVG", inline = "f", group = grpF)
 bearFvgC  = input.color(color.new(color.red, 80), "Bearish FVG", inline = "f", group = grpF)
 
 grpT = "Dashboard"
 showTbl = input.bool(true, "Show bias table", group = grpT)
 tblPos  = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = grpT)
+tblSize = input.string("Normal", "Text size", options = ["Small", "Normal", "Large"], group = grpT)
 
 // ───────── HTF data (non-repainting: prior completed candle) ─────────
 f_prev(tf) =>
@@ -101,14 +103,27 @@ int    bias   = 0
 string reason = ""
 float  draw   = na
 
+f_nextAbove(float px) =>
+    float best = na
+    for lvl in array.from(pdh, pwh, pmh)
+        if not na(lvl) and lvl > px
+            best := na(best) ? lvl : math.min(best, lvl)
+    best
+f_nextBelow(float px) =>
+    float best = na
+    for lvl in array.from(pdl, pwl, pml)
+        if not na(lvl) and lvl < px
+            best := na(best) ? lvl : math.max(best, lvl)
+    best
+
 if close > rHi
     bias   := 2
     reason := "Accepted above buy-side ERL"
-    draw   := na
+    draw   := f_nextAbove(close)
 else if close < rLo
     bias   := -2
     reason := "Accepted below sell-side ERL"
-    draw   := na
+    draw   := f_nextBelow(close)
 else if lastRaid == -1
     bias   := 2
     reason := "Sell-side ERL raided, closed back inside"
@@ -137,12 +152,12 @@ zoneTxt = close > rEq ? "Premium" : close < rEq ? "Discount" : "Equilibrium"
 var array<box> bullFvgs = array.new<box>()
 var array<box> bearFvgs = array.new<box>()
 
-minGap = close * fvgMinPct / 100
+minGap = nz(ta.atr(14)) * fvgAtr
 if showFvg and barstate.isconfirmed
     if low > high[2] and (low - high[2]) >= minGap
-        bullFvgs.unshift(box.new(time[2], low, time, high[2], xloc = xloc.bar_time, bgcolor = bullFvgC, border_color = na, extend = extend.right))
+        bullFvgs.unshift(box.new(time[2], low, time, high[2], xloc = xloc.bar_time, bgcolor = bullFvgC, border_color = na))
     if high < low[2] and (low[2] - high) >= minGap
-        bearFvgs.unshift(box.new(time[2], low[2], time, high, xloc = xloc.bar_time, bgcolor = bearFvgC, border_color = na, extend = extend.right))
+        bearFvgs.unshift(box.new(time[2], low[2], time, high, xloc = xloc.bar_time, bgcolor = bearFvgC, border_color = na))
 
 // remove filled gaps (price trades through the far edge) and trim
 f_manage(array<box> arr, bool isBull) =>
@@ -174,6 +189,19 @@ f_nearest(array<box> a1, array<box> a2, bool above) =>
 irlAbove = f_nearest(bullFvgs, bearFvgs, true)
 irlBelow = f_nearest(bullFvgs, bearFvgs, false)
 
+// draw gaps only up to just past the last bar (no full-chart bands); in "Nearest only" mode hide the rest
+f_paint(array<box> arr, color c) =>
+    xEnd = time + (time - time[1]) * 5
+    if arr.size() > 0
+        for b in arr
+            keep = fvgMode == "All" or b.get_bottom() == irlAbove or b.get_top() == irlBelow
+            b.set_right(xEnd)
+            b.set_bgcolor(keep ? c : color.new(c, 100))
+
+if barstate.islast and showFvg
+    f_paint(bullFvgs, bullFvgC)
+    f_paint(bearFvgs, bearFvgC)
+
 // ───────── Drawing: dealing range ─────────
 var line  lHi  = line.new(na, na, na, na, xloc = xloc.bar_time, color = bslCol, width = 2)
 var line  lLo  = line.new(na, na, na, na, xloc = xloc.bar_time, color = sslCol, width = 2)
@@ -201,9 +229,11 @@ if barstate.islast
     f_setLine(lQ1, rQ1, rangeStartTime, xR, showQuad)
     f_setLine(lQ3, rQ3, rangeStartTime, xR, showQuad)
     lbHi.set_xy(xR, rHi)
-    lbHi.set_text("Buy-side ERL" + (bslTaken ? " ✓ taken" : ""))
+    lbHi.set_tooltip("Buy-side ERL (prior " + rangeTf + " high) " + str.tostring(rHi, format.mintick))
+    lbHi.set_text("BSL" + (bslTaken ? " ✓" : ""))
     lbLo.set_xy(xR, rLo)
-    lbLo.set_text("Sell-side ERL" + (sslTaken ? " ✓ taken" : ""))
+    lbLo.set_tooltip("Sell-side ERL (prior " + rangeTf + " low) " + str.tostring(rLo, format.mintick))
+    lbLo.set_text("SSL" + (sslTaken ? " ✓" : ""))
     if showZone
         bPrem.set_lefttop(rangeStartTime, rHi)
         bPrem.set_rightbottom(xR, rEq)
@@ -237,12 +267,16 @@ if barstate.islast
     for lb in kLbls
         lb.delete()
     kLbls.clear()
-    kPdh := f_key(kPdh, pdh, showPD, "PDH")
-    kPdl := f_key(kPdl, pdl, showPD, "PDL")
-    kPwh := f_key(kPwh, pwh, showPW, "PWH")
-    kPwl := f_key(kPwl, pwl, showPW, "PWL")
-    kPmh := f_key(kPmh, pmh, showPM, "PMH")
-    kPml := f_key(kPml, pml, showPM, "PML")
+    // a level that equals the dealing range is already drawn as BSL / SSL
+    pdOn = showPD and rangeTf != "D"
+    pwOn = showPW and rangeTf != "W"
+    pmOn = showPM and rangeTf != "M"
+    kPdh := f_key(kPdh, pdh, pdOn, "PDH")
+    kPdl := f_key(kPdl, pdl, pdOn, "PDL")
+    kPwh := f_key(kPwh, pwh, pwOn, "PWH")
+    kPwl := f_key(kPwl, pwl, pwOn, "PWL")
+    kPmh := f_key(kPmh, pmh, pmOn, "PMH")
+    kPml := f_key(kPml, pml, pmOn, "PML")
     kYo  := f_key(kYo, yOpen, showYO, "Yearly Open")
 
 // ───────── Period opens (D / W / M) ─────────
@@ -292,24 +326,26 @@ plotshape(sslRaidNow, "Sell-side ERL raid", shape.triangleup, location.belowbar,
 
 // ───────── Dashboard ─────────
 pos = tblPos == "Top Right" ? position.top_right : tblPos == "Top Left" ? position.top_left : tblPos == "Bottom Right" ? position.bottom_right : position.bottom_left
-var table tb = table.new(pos, 2, 8, bgcolor = color.new(color.black, 15), border_width = 1, border_color = color.new(color.gray, 70))
+var table tb = table.new(pos, 2, 8, bgcolor = color.new(#131722, 5), border_width = 1, border_color = color.new(color.gray, 70))
 
+tSz = tblSize == "Small" ? size.small : tblSize == "Large" ? size.large : size.normal
+// vc = na → plain white text; otherwise a solid colored pill with white text
 f_row(int r, string k, string v, color vc) =>
-    tb.cell(0, r, k, text_color = color.silver, text_size = size.small, text_halign = text.align_left)
-    tb.cell(1, r, v, text_color = vc, text_size = size.small, text_halign = text.align_left)
+    tb.cell(0, r, k, text_color = color.new(color.white, 25), text_size = tSz, text_halign = text.align_left)
+    tb.cell(1, r, v, text_color = color.white, bgcolor = na(vc) ? na : color.new(vc, 15), text_size = tSz, text_halign = text.align_left)
 
 arrow(float o) => na(o) ? "–" : close >= o ? "▲" : "▼"
 fmt(float v) => na(v) ? "—" : str.tostring(v, format.mintick)
 
 if showTbl and barstate.islast
-    f_row(0, "Range TF", rangeTf, color.white)
+    f_row(0, "Range TF", rangeTf, na)
     f_row(1, "Bias", biasTxt, biasCol)
-    f_row(2, "Why", reason, color.white)
-    f_row(3, "Draw on liquidity", fmt(draw), biasCol)
+    f_row(2, "Why", reason, na)
+    f_row(3, "Draw on liquidity", fmt(draw), na(draw) ? na : biasCol)
     f_row(4, "Zone", zoneTxt, close > rEq ? color.red : color.teal)
-    f_row(5, "Next IRL above", fmt(irlAbove), color.white)
-    f_row(6, "Next IRL below", fmt(irlBelow), color.white)
-    f_row(7, "vs Opens", "D " + arrow(dOpen) + "  W " + arrow(wOpen) + "  M " + arrow(mOpen), color.white)
+    f_row(5, "Next IRL above", fmt(irlAbove), na)
+    f_row(6, "Next IRL below", fmt(irlBelow), na)
+    f_row(7, "vs Opens", "D " + arrow(dOpen) + "  W " + arrow(wOpen) + "  M " + arrow(mOpen), na)
 
 // ───────── Alerts ─────────
 var int prevBias = 0
